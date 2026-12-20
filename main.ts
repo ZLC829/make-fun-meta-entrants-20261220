@@ -1,54 +1,102 @@
-// make-fun-meta-entrants-20261220
-// Entrants-meta entry: name the free houseplant bounty so the
-// leaderboard can count the people it brought in. The manifest is
-// resolved relative to this file, never the working directory.
+// Houseplant entrants manifest publisher.
+//
+// Why this little program exists:
+//   The entrants meta does not scan sponsor pages by itself. It reads a
+//   manifest from this repository, follows the bounty links inside, and
+//   asks the house how many distinct people those bounties drew in.
+//   So the whole job here is to hand over one clean, checked manifest.
+//
+// What "clean" means for this round:
+//   * The manifest sits beside this source file, and we find it through
+//     the module URL, so the launch directory never matters. The
+//     grading sandbox starts the process from the filesystem root,
+//     with the repository mounted read-only somewhere else entirely.
+//   * Every entry must be an https link into make.fun's bounty area.
+//     Anything else is a typo that would silently count nobody, and a
+//     loud failure at intake beats a quiet zero at settlement.
+//   * No link may repeat. A duplicated bounty would not double the
+//     people counted, but it would mean the manifest was assembled
+//     carelessly, so we refuse it outright.
+//   * The output file is named BOUNTY.json, exactly. An earlier round
+//     wrote a differently named file, passed intake, and then scored
+//     zero on the leaderboard. That lesson is baked into the name
+//     below and is not up for negotiation.
+//
+// Where the manifest lands:
+//   MAKEFUN_OUTPUT_DIR wins when the runner sets it. Otherwise an
+//   existing /output directory is the sandbox contract. For a local
+//   smoke test with neither present, we fall back to an out folder
+//   next to this file so a developer can inspect the result.
+//
+// The houseplant bounty itself is free to enter, one line long, and
+// judged pairwise by an AI. None of that logic lives here; this file
+// only points at it, carefully, and says so in the run log.
+
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const sourceDir = dirname(fileURLToPath(import.meta.url));
-const manifestFile = fileURLToPath(new URL("./BOUNTY.json", import.meta.url));
+const here = dirname(fileURLToPath(import.meta.url));
+const manifestPath = join(here, "BOUNTY.json");
+const bountyPrefix = "https://make.fun/bounty/";
 
-let parsed;
-try {
-  parsed = JSON.parse(readFileSync(manifestFile, "utf8"));
-} catch (err) {
-  console.error(`Unable to parse BOUNTY.json next to main.ts: ${err.message}`);
+function fail(message) {
+  console.error(`houseplant-manifest: ${message}`);
   process.exit(1);
 }
 
-const entries = parsed ? parsed.bounties : undefined;
-if (!Array.isArray(entries) || entries.length === 0) {
-  console.error('Expected BOUNTY.json to list at least one bounty under "bounties".');
-  process.exit(1);
-}
-
-const unique = new Set();
-for (const entry of entries) {
-  if (typeof entry !== "string" || !entry.startsWith("https://make.fun/bounty/")) {
-    console.error(`Entry is not a make.fun bounty link: ${String(entry)}`);
-    process.exit(1);
+function loadManifest(path) {
+  let raw;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (err) {
+    fail(`cannot read the manifest beside main.ts (${err.message})`);
   }
-  if (unique.has(entry)) {
-    console.error(`Bounty link listed more than once: ${entry}`);
-    process.exit(1);
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    fail(`the manifest beside main.ts is not valid JSON (${err.message})`);
   }
-  unique.add(entry);
 }
 
-let destination;
-if (process.env.MAKEFUN_OUTPUT_DIR) {
-  destination = process.env.MAKEFUN_OUTPUT_DIR;
-} else if (existsSync("/output")) {
-  destination = "/output";
-} else {
-  destination = join(sourceDir, "out");
+function checkedLinks(manifest) {
+  const links = manifest && manifest.bounties;
+  if (!Array.isArray(links) || links.length === 0) {
+    fail('the manifest must list at least one link under "bounties"');
+  }
+  const seen = new Set();
+  for (const link of links) {
+    if (typeof link !== "string" || !link.startsWith(bountyPrefix)) {
+      fail(`not a make.fun bounty link: ${String(link)}`);
+    }
+    if (link.length <= bountyPrefix.length) {
+      fail(`bounty link has no slug after the prefix: ${link}`);
+    }
+    if (seen.has(link)) {
+      fail(`bounty link appears twice: ${link}`);
+    }
+    seen.add(link);
+  }
+  return links;
 }
 
+function outputDirectory() {
+  if (process.env.MAKEFUN_OUTPUT_DIR) {
+    return process.env.MAKEFUN_OUTPUT_DIR;
+  }
+  if (existsSync("/output")) {
+    return "/output";
+  }
+  return join(here, "out");
+}
+
+const links = checkedLinks(loadManifest(manifestPath));
+const destination = outputDirectory();
 mkdirSync(destination, { recursive: true });
-const destinationFile = join(destination, "BOUNTY.json");
-writeFileSync(destinationFile, JSON.stringify({ bounties: entries }, null, 2) + "\n", "utf8");
+const written = join(destination, "BOUNTY.json");
+writeFileSync(written, JSON.stringify({ bounties: links }, null, 2) + "\n", "utf8");
 
-// Echo each bounty link so the run log shows exactly what was counted.
-entries.forEach((entry) => console.log(entry));
-console.log(`Saved ${entries.length} entrant-drawing bounties to ${destinationFile}`);
+for (const link of links) {
+  console.log(link);
+}
+console.log(`houseplant-manifest: wrote ${links.length} bounty link(s) to ${written}`);
